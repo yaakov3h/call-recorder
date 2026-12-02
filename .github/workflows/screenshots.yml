@@ -1,0 +1,95 @@
+name: screenshots
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/screenshots.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  emulator-screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Build debug APK
+        run: ./gradlew :app:assembleDebug
+
+      - name: Run emulator and capture screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            set -x
+            adb wait-for-device
+            adb shell input keyevent 82
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            sleep 3
+            adb shell am start -n io.github.joroizin.callrecorder/.ui.MainActivity
+            sleep 10
+            adb exec-out screencap -p > shot1_setup.png
+
+            adb shell pm grant io.github.joroizin.callrecorder android.permission.RECORD_AUDIO
+            adb shell pm grant io.github.joroizin.callrecorder android.permission.READ_PHONE_STATE
+            adb shell pm grant io.github.joroizin.callrecorder android.permission.READ_CALL_LOG
+            adb shell pm grant io.github.joroizin.callrecorder android.permission.READ_CONTACTS
+            adb shell pm grant io.github.joroizin.callrecorder android.permission.POST_NOTIFICATIONS || true
+            adb shell settings put secure enabled_accessibility_services io.github.joroizin.callrecorder/io.github.joroizin.callrecorder.service.RecorderAccessibilityService
+            adb shell settings put secure accessibility_enabled 1
+            sleep 2
+            adb shell am start -n io.github.joroizin.callrecorder/.ui.MainActivity
+            sleep 6
+
+            tap_node() {
+              needle="$1"
+              adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+              adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1
+              b=$(grep -o "[^>]*$needle[^>]*" /tmp/ui.xml | grep -o 'bounds="\[[0-9]\+,[0-9]\+\]\[[0-9]\+,[0-9]\+\]"' | head -1)
+              echo "node [$needle] bounds: $b"
+              [ -z "$b" ] && return 1
+              nums=$(echo "$b" | grep -o '[0-9]\+')
+              x1=$(echo "$nums" | sed -n 1p); y1=$(echo "$nums" | sed -n 2p)
+              x2=$(echo "$nums" | sed -n 3p); y2=$(echo "$nums" | sed -n 4p)
+              adb shell input tap $(( (x1+x2)/2 )) $(( (y1+y2)/2 ))
+              return 0
+            }
+
+            tap_node '"Done"' && sleep 4
+            adb exec-out screencap -p > shot2_main.png
+
+            tap_node 'content-desc="Settings"' && sleep 5
+            adb exec-out screencap -p > shot3_settings.png
+
+            ls -la shot*.png
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots
+          path: |
+            shot1_setup.png
+            shot2_main.png
+            shot3_settings.png
+          if-no-files-found: warn
+          retention-days: 14
